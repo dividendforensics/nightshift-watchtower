@@ -33,10 +33,12 @@ import {
 import { generateRemediationProposals } from "../tools/remediation.js";
 import { inspectRepository, type InspectOptions } from "../tools/repo-scanner.js";
 import type {
+  FindingCategory,
   MorningBriefing,
   MorningReportData,
   RemediationProposal,
   ScanResult,
+  Severity,
   ShiftCycleRecord,
   TriageItem
 } from "../types.js";
@@ -64,6 +66,146 @@ interface WorkflowContextState {
   proposals: RemediationProposal[];
   skippedByLedger: number;
   recoveredFromCrash: boolean;
+}
+
+const VALID_SEVERITIES = new Set<Severity>(["P0", "P1", "P2", "P3"]);
+const VALID_CATEGORIES = new Set<FindingCategory>([
+  "failing-test",
+  "dependency",
+  "code-marker",
+  "large-file",
+  "git-health",
+  "github-issue",
+  "sonarqube"
+]);
+
+function inferCategory(id: string, title: string): FindingCategory {
+  const token = `${id} ${title}`.toUpperCase();
+  if (token.startsWith("TEST") || token.includes("FAILING TEST")) {
+    return "failing-test";
+  }
+  if (token.startsWith("DEP") || token.includes("DEPENDENCY")) {
+    return "dependency";
+  }
+  if (token.startsWith("SIZE") || token.includes("OVERSIZED")) {
+    return "large-file";
+  }
+  if (token.startsWith("GIT")) {
+    return "git-health";
+  }
+  if (token.startsWith("GH-") || token.includes("GITHUB")) {
+    return "github-issue";
+  }
+  if (token.startsWith("SONAR")) {
+    return "sonarqube";
+  }
+  return "code-marker";
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function normalizeStringArray(value: unknown, fallback: string[]): string[] {
+  if (Array.isArray(value)) {
+    const cleaned = value
+      .map((entry) => (typeof entry === "string" ? entry.trim() : String(entry ?? "").trim()))
+      .filter((entry) => entry.length > 0);
+    return cleaned.length > 0 ? cleaned : fallback;
+  }
+  const text = asNonEmptyString(value);
+  if (!text) {
+    return fallback;
+  }
+  const numbered = text
+    .split(/(?:^|\s+)\d+\.\s+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (numbered.length > 1) {
+    return numbered;
+  }
+  const separated = text
+    .split(/\r?\n|;\s+/)
+    .map((part) => part.replace(/^[-*]\s+/, "").trim())
+    .filter((part) => part.length > 0);
+  return separated.length > 0 ? separated : [text];
+}
+
+export function normalizeBriefing(raw: unknown, fallback: MorningBriefing): MorningBriefing {
+  if (!raw || typeof raw !== "object") {
+    return fallback;
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    headline: asNonEmptyString(obj.headline) ?? fallback.headline,
+    executiveSummary: asNonEmptyString(obj.executiveSummary) ?? fallback.executiveSummary,
+    wins: normalizeStringArray(obj.wins, fallback.wins),
+    honestHiccups: normalizeStringArray(obj.honestHiccups, fallback.honestHiccups),
+    humanDecisionsNeeded: normalizeStringArray(
+      obj.humanDecisionsNeeded,
+      fallback.humanDecisionsNeeded
+    ),
+    coffeeNote: asNonEmptyString(obj.coffeeNote) ?? fallback.coffeeNote
+  };
+}
+
+export function normalizeTriageItems(
+  rawItems: unknown,
+  scanFallback: ScanResult | null,
+  recalledMemories: string[]
+): TriageItem[] {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return scanFallback ? buildDeterministicTriage(scanFallback, recalledMemories) : [];
+  }
+  return rawItems.map((entry, idx) => {
+    const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    const id = asNonEmptyString(item.id) ?? `FINDING-${idx + 1}`;
+    const rawSeverity = asNonEmptyString(item.severity)?.toUpperCase() as Severity | undefined;
+    const severity: Severity =
+      rawSeverity && VALID_SEVERITIES.has(rawSeverity) ? rawSeverity : "P2";
+    const title =
+      asNonEmptyString(item.title) ??
+      asNonEmptyString(item.description) ??
+      asNonEmptyString(item.summary) ??
+      id;
+    const rawCategory = asNonEmptyString(item.category) as FindingCategory | undefined;
+    const category: FindingCategory =
+      rawCategory && VALID_CATEGORIES.has(rawCategory) ? rawCategory : inferCategory(id, title);
+    const source =
+      asNonEmptyString(item.source) ??
+      asNonEmptyString(item.location) ??
+      asNonEmptyString(item.file) ??
+      "repository";
+    const evidence = asNonEmptyString(item.evidence) ?? asNonEmptyString(item.description) ?? title;
+    const recommendedAction =
+      asNonEmptyString(item.recommendedAction) ??
+      asNonEmptyString(item.action) ??
+      "Review finding and apply a minimal verified fix.";
+    const reasonIfBlocked = asNonEmptyString(item.reasonIfBlocked);
+    const needsHumanDecision =
+      typeof item.needsHumanDecision === "boolean"
+        ? item.needsHumanDecision
+        : Boolean(reasonIfBlocked);
+    const isRecurring =
+      typeof item.isRecurring === "boolean" ? item.isRecurring : Boolean(item.recurring);
+
+    return {
+      id,
+      category,
+      severity,
+      title,
+      source,
+      evidence,
+      recommendedAction,
+      needsHumanDecision,
+      ...(reasonIfBlocked ? { reasonIfBlocked } : {}),
+      isRecurring
+    };
+  });
 }
 
 function parseJsonSafe<T>(raw: unknown): T | null {
@@ -220,14 +362,13 @@ function createTools(
         await new Promise(() => setInterval(() => undefined, 1_000));
       }
       const cycleKey = String(cycleId);
-      const parsed = parseJsonSafe<{ triageItems?: TriageItem[] }>(rawTriage);
+      const parsed = parseJsonSafe<{ triageItems?: unknown }>(rawTriage);
       const scanFallback = ctx.scanResult;
-      const triageItems =
-        Array.isArray(parsed?.triageItems) && parsed.triageItems.length >= 0
-          ? parsed.triageItems
-          : scanFallback
-            ? buildDeterministicTriage(scanFallback, ctx.recalledMemories)
-            : [];
+      const triageItems = normalizeTriageItems(
+        parsed?.triageItems,
+        scanFallback,
+        ctx.recalledMemories
+      );
       ctx.triageItems = triageItems;
       const { proposals, skippedByLedger } = generateRemediationProposals(
         triageItems,
@@ -278,9 +419,13 @@ function hydrateContextFromCheckpoint(
   }
   const triageOutput = nodeOutputs.triage_findings as { content?: string } | undefined;
   if (triageOutput?.content) {
-    const parsed = parseJsonSafe<{ triageItems?: TriageItem[] }>(triageOutput.content);
+    const parsed = parseJsonSafe<{ triageItems?: unknown }>(triageOutput.content);
     if (Array.isArray(parsed?.triageItems)) {
-      ctx.triageItems = parsed.triageItems;
+      ctx.triageItems = normalizeTriageItems(
+        parsed.triageItems,
+        ctx.scanResult,
+        ctx.recalledMemories
+      );
     }
   }
 }
@@ -414,17 +559,16 @@ export async function runNightShiftCycle(
   checkpointStore.clear();
 
   const finalScan = ctx.scanResult ?? (await inspectRepository(options.targetDir, { runTests: false }));
-  const parsedBriefing = parseJsonSafe<MorningBriefing>(workflowOutput.output);
-  const briefing =
-    parsedBriefing ??
-    buildDeterministicBriefing({
-      cycleId,
-      scan: finalScan,
-      triageItems: ctx.triageItems,
-      recalledMemories: ctx.recalledMemories,
-      recoveredFromCrash: isResuming,
-      skippedByLedger: ctx.skippedByLedger
-    });
+  const fallbackBriefing = buildDeterministicBriefing({
+    cycleId,
+    scan: finalScan,
+    triageItems: ctx.triageItems,
+    recalledMemories: ctx.recalledMemories,
+    recoveredFromCrash: isResuming,
+    skippedByLedger: ctx.skippedByLedger
+  });
+  const parsedBriefing = parseJsonSafe<unknown>(workflowOutput.output);
+  const briefing = normalizeBriefing(parsedBriefing, fallbackBriefing);
 
   await saveCycleMemory(memory, paths.memoryFile, workspaceId, cycleId, ctx.triageItems);
   logStore.log("memory.saved", `Persisted cycle ${cycleId} summary to Omega Memory snapshot.`, {
@@ -493,14 +637,23 @@ export function buildMorningReportData(stateBaseDir: string, targetDir: string):
     recoveries,
     latestTriage,
     latestProposals: latestCycle?.proposals ?? [],
-    latestBriefing: latestCycle?.briefing ?? {
-      headline: "No completed shift cycles yet.",
-      executiveSummary: "Run `npm run shift:once` or `npm run shift:daemon` to begin.",
-      wins: [],
-      honestHiccups: ["No shift data recorded yet."],
-      humanDecisionsNeeded: [],
-      coffeeNote: "Waiting for the first night shift."
-    },
+    latestBriefing: latestCycle?.briefing
+      ? normalizeBriefing(latestCycle.briefing, {
+          headline: "Night shift completed.",
+          executiveSummary: "Completed repository inspection cycle.",
+          wins: [],
+          honestHiccups: [],
+          humanDecisionsNeeded: [],
+          coffeeNote: "Ready for review."
+        })
+      : {
+          headline: "No completed shift cycles yet.",
+          executiveSummary: "Run `npm run shift:once` or `npm run shift:daemon` to begin.",
+          wins: [],
+          honestHiccups: ["No shift data recorded yet."],
+          humanDecisionsNeeded: [],
+          coffeeNote: "Waiting for the first night shift."
+        },
     memoryDelta: {
       recalledCount: latestCycle?.recalledMemories.length ?? 0,
       recurringItemIds,

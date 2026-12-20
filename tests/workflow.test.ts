@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runShiftDaemon } from "../src/daemon/shift-daemon.js";
-import { buildMorningReportData, runNightShiftCycle } from "../src/workflow/nightshift-workflow.js";
+import {
+  buildMorningReportData,
+  normalizeBriefing,
+  normalizeTriageItems,
+  runNightShiftCycle
+} from "../src/workflow/nightshift-workflow.js";
 
 const tempDirs: string[] = [];
 
@@ -68,5 +73,64 @@ describe("nightshift workflow & daemon", () => {
     expect(summary.cyclesRun).toBe(2);
     expect(summary.succeeded).toBe(2);
     expect(summary.failed).toBe(0);
+  });
+
+  it("normalizes live LLM briefing strings and alias triage item fields", () => {
+    const fallbackBriefing = {
+      headline: "Fallback",
+      executiveSummary: "Fallback summary",
+      wins: ["fallback win"],
+      honestHiccups: ["fallback hiccup"],
+      humanDecisionsNeeded: ["fallback decision"],
+      coffeeNote: "fallback coffee"
+    };
+    const normalized = normalizeBriefing(
+      {
+        headline: "P0 Critical Logic Failure",
+        executiveSummary: "Negative discount inflates total.",
+        wins: "Mapped FIXME to failing test; completed dependency triage.",
+        honestHiccups: "GitHub skipped.\nSonarQube skipped.",
+        humanDecisionsNeeded:
+          "1. Fix negative discount check. 2. Pin left-pad. 3. Initialize git repo.",
+        coffeeNote: "Pin left-pad before your first sip."
+      },
+      fallbackBriefing
+    );
+
+    expect(normalized.wins).toEqual([
+      "Mapped FIXME to failing test",
+      "completed dependency triage."
+    ]);
+    expect(normalized.honestHiccups).toEqual(["GitHub skipped.", "SonarQube skipped."]);
+    expect(normalized.humanDecisionsNeeded).toEqual([
+      "Fix negative discount check.",
+      "Pin left-pad.",
+      "Initialize git repo."
+    ]);
+
+    const items = normalizeTriageItems(
+      [
+        {
+          id: "TEST-FAIL-1",
+          severity: "P0",
+          recurring: true,
+          description: "applyDiscount fails negative test.",
+          location: "testSummary"
+        },
+        {
+          id: "DEP-LEFT-PAD",
+          severity: "p1",
+          description: "Unpinned left-pad.",
+          location: "package.json"
+        }
+      ],
+      null,
+      []
+    );
+    expect(items[0]?.category).toBe("failing-test");
+    expect(items[0]?.isRecurring).toBe(true);
+    expect(items[0]?.source).toBe("testSummary");
+    expect(items[1]?.category).toBe("dependency");
+    expect(items[1]?.severity).toBe("P1");
   });
 });
