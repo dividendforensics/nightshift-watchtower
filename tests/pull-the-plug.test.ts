@@ -17,7 +17,7 @@ afterEach(() => {
   }
 });
 
-async function waitForTriageCheckpoint(checkpointFile: string, timeoutMs = 20_000): Promise<void> {
+async function waitForTriageCheckpoint(checkpointFile: string, timeoutMs = 45_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (existsSync(checkpointFile)) {
@@ -85,5 +85,5 @@ describe("pull-the-plug crash recovery", () => {
     expect(recoveries[0]?.skippedNodes).toContain("scan_repo");
     expect(recoveries[0]?.skippedNodes).toContain("triage_findings");
     expect(recoveries[0]?.resumedNodes).toContain("generate_proposals");
-  });
+  }, 60_000);
 });

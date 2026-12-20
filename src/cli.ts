@@ -55,7 +55,7 @@ function generateAndLogReport(stateBaseDir: string, targetDir: string): {
   return out;
 }
 
-async function waitForCheckpointAfterTriage(checkpointFile: string, timeoutMs = 20_000): Promise<void> {
+async function waitForCheckpointAfterTriage(checkpointFile: string, timeoutMs = 45_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (existsSync(checkpointFile)) {

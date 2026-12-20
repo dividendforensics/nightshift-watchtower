@@ -294,7 +294,7 @@ export function createOfflineWatchtowerProvider(): ModelProvider {
 
 function inferDefaultModel(env: NodeJS.ProcessEnv): string | null {
   if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) {
-    return "google:gemini-2.5-flash";
+    return "google:gemini-3-flash-preview";
   }
   if (env.OPENAI_API_KEY) {
     return "openai:gpt-4.1-mini";

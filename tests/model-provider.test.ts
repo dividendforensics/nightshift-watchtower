@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { resolveModelProvider } from "../src/agents/model-provider.js";
 
 describe("resolveModelProvider", () => {
-  it("defaults to live google:gemini-2.5-flash when GEMINI_API_KEY is provided", () => {
+  it("defaults to live google:gemini-3-flash-preview when GEMINI_API_KEY is provided", () => {
     const resolved = resolveModelProvider({
       GEMINI_API_KEY: "test-placeholder-value"
     });
     expect(resolved.mode).toBe("live");
-    expect(resolved.modelId).toBe("google:gemini-2.5-flash");
+    expect(resolved.modelId).toBe("google:gemini-3-flash-preview");
   });
 
   it("forces offline-deterministic mode when NIGHTSHIFT_OFFLINE is 1", () => {
@@ -27,10 +27,10 @@ describe("resolveModelProvider", () => {
 
   it("respects explicit OMEGA_MODEL when the matching key is set", () => {
     const resolved = resolveModelProvider({
-      OMEGA_MODEL: "gemini:gemini-2.5-flash",
+      OMEGA_MODEL: "gemini:gemini-3-flash-preview",
       GOOGLE_API_KEY: "test-placeholder-value"
     });
     expect(resolved.mode).toBe("live");
-    expect(resolved.modelId).toBe("gemini:gemini-2.5-flash");
+    expect(resolved.modelId).toBe("gemini:gemini-3-flash-preview");
   });
 });

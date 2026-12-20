@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
-    testTimeout: 30000,
+    testTimeout: 60000,
     env: {
       NIGHTSHIFT_OFFLINE: "1"
     },

@@ -70,7 +70,7 @@ Copy `.env.example` to `.env` if you want to connect a live LLM or external read
 
 | Variable | Purpose |
 | --- | --- |
-| `OMEGA_MODEL` | e.g. `openai:gpt-4.1-mini`, `anthropic:claude-sonnet-4-5`, `google:gemini-2.5-flash` |
+| `OMEGA_MODEL` | e.g. `google:gemini-3-flash-preview`, `openai:gpt-4.1-mini`, `anthropic:claude-sonnet-4-5` |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | Matching API key for `OMEGA_MODEL` |
 | `GITHUB_REPO` / `GITHUB_TOKEN` | Optional read-only stale GitHub issue fetch |
 | `SONAR_PROJECT_KEY` / `SONAR_TOKEN` | Optional read-only SonarQube Cloud quality gate fetch |
