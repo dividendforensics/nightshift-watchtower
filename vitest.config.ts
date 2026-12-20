@@ -5,6 +5,9 @@ export default defineConfig({
     environment: "node",
     include: ["tests/**/*.test.ts"],
     testTimeout: 30000,
+    env: {
+      NIGHTSHIFT_OFFLINE: "1"
+    },
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov"],

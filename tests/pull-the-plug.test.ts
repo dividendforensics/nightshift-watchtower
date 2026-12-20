@@ -59,7 +59,10 @@ describe("pull-the-plug crash recovery", () => {
         "--hang-at-step",
         "generate_proposals"
       ],
-      { stdio: ["ignore", "pipe", "pipe"] }
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, NIGHTSHIFT_OFFLINE: "1" }
+      }
     );
 
     await waitForTriageCheckpoint(paths.checkpointFile);

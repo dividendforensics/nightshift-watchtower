@@ -133,7 +133,18 @@ async function runPullThePlugDemo(targetDir: string, stateBaseDir: string): Prom
   console.log(`      Morning Report (HTML): ${report.htmlPath}`);
 }
 
+function loadLocalEnvFile(): void {
+  const envPath = resolve(".env");
+  if (!existsSync(envPath)) {
+    return;
+  }
+  if (typeof process.loadEnvFile === "function") {
+    process.loadEnvFile(envPath);
+  }
+}
+
 async function main(): Promise<void> {
+  loadLocalEnvFile();
   const { command, flags } = parseArgs(process.argv.slice(2));
   const targetDir = resolve(flags.target ?? process.env.NIGHTSHIFT_TARGET_DIR ?? "examples/sample-target-repo");
   const stateBaseDir = resolve(flags["state-dir"] ?? ".nightshift");

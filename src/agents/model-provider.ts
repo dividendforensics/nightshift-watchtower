@@ -292,12 +292,37 @@ export function createOfflineWatchtowerProvider(): ModelProvider {
   };
 }
 
+function inferDefaultModel(env: NodeJS.ProcessEnv): string | null {
+  if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) {
+    return "google:gemini-2.5-flash";
+  }
+  if (env.OPENAI_API_KEY) {
+    return "openai:gpt-4.1-mini";
+  }
+  if (env.ANTHROPIC_API_KEY) {
+    return "anthropic:claude-sonnet-4-5";
+  }
+  return null;
+}
+
 export function resolveModelProvider(env: NodeJS.ProcessEnv = process.env): ResolvedModelProvider {
+  const forceOffline = env.NIGHTSHIFT_OFFLINE === "1" || env.NIGHTSHIFT_OFFLINE === "true";
+  if (forceOffline) {
+    const offline = createOfflineWatchtowerProvider();
+    return { provider: offline, modelId: offline.id, mode: "offline-deterministic" };
+  }
+
   const configuredModel = env.OMEGA_MODEL?.trim();
-  if (configuredModel && hasKeyForModel(configuredModel, env)) {
-    const provider = createProviderFromModel(configuredModel);
+  const modelToUse =
+    configuredModel && hasKeyForModel(configuredModel, env)
+      ? configuredModel
+      : inferDefaultModel(env);
+
+  if (modelToUse) {
+    const provider = createProviderFromModel(modelToUse, { env });
     return { provider, modelId: provider.id, mode: "live" };
   }
+
   const offline = createOfflineWatchtowerProvider();
   return { provider: offline, modelId: offline.id, mode: "offline-deterministic" };
 }
