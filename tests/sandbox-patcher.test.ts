@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createOfflineWatchtowerProvider } from "../src/agents/model-provider.js";
 import { IdempotencyLedger } from "../src/storage/state-store.js";
 import { inspectRepository } from "../src/tools/repo-scanner.js";
-import { buildUnifiedDiff, runVerifiedNightPatch } from "../src/tools/sandbox-patcher.js";
+import { buildUnifiedDiff, resolveInsideSandbox, runVerifiedNightPatch } from "../src/tools/sandbox-patcher.js";
 
 const tempDirs: string[] = [];
 
@@ -76,6 +76,12 @@ describe("sandbox-patcher", () => {
     });
     expect(cached[0]?.status).toBe("verified-pass");
     expect(cached[0]?.unifiedDiff).toBe(patch.unifiedDiff);
+  });
+
+  it("rejects path traversal attempts in candidate target files", () => {
+    const sandboxDir = createTempDir();
+    const resolved = resolveInsideSandbox(sandboxDir, "../outside.txt");
+    expect(resolved).toBeNull();
   });
 
   it("discards patches honestly when sandbox tests still fail", async () => {

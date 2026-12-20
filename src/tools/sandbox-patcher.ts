@@ -244,7 +244,7 @@ export async function proposeLivePatch(
   return proposeDeterministicPatch(sandboxDir, scan);
 }
 
-function resolveInsideSandbox(sandboxDir: string, relPath: string): string | null {
+export function resolveInsideSandbox(sandboxDir: string, relPath: string): string | null {
   const base = resolve(sandboxDir);
   const resolvedTarget = resolve(base, relPath);
   if (!resolvedTarget.startsWith(`${base}${sep}`)) {
