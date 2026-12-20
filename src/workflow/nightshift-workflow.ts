@@ -32,6 +32,7 @@ import {
 } from "../storage/state-store.js";
 import { generateRemediationProposals } from "../tools/remediation.js";
 import { inspectRepository, type InspectOptions } from "../tools/repo-scanner.js";
+import { runVerifiedNightPatch } from "../tools/sandbox-patcher.js";
 import type {
   FindingCategory,
   MorningBriefing,
@@ -40,7 +41,8 @@ import type {
   ScanResult,
   Severity,
   ShiftCycleRecord,
-  TriageItem
+  TriageItem,
+  VerifiedPatchResult
 } from "../types.js";
 
 export interface NightShiftCycleOptions {
@@ -64,6 +66,7 @@ interface WorkflowContextState {
   scanResult: ScanResult | null;
   triageItems: TriageItem[];
   proposals: RemediationProposal[];
+  verifiedPatches: VerifiedPatchResult[];
   skippedByLedger: number;
   recoveredFromCrash: boolean;
 }
@@ -305,7 +308,8 @@ async function saveCycleMemory(
 function buildWorkflow(
   agents: ReturnType<typeof createWatchtowerAgents>,
   scanToolName: string,
-  proposalToolName: string
+  proposalToolName: string,
+  patchToolName: string
 ): AgentWorkflow {
   return defineWorkflow({
     id: "nightshift-watchtower-v1",
@@ -328,8 +332,14 @@ function buildWorkflow(
           rawTriage: "{{nodes.triage_findings.content}}"
         }
       }),
+      toolStep("verify_night_patch", patchToolName, {
+        arguments: {
+          cycleId: "{{input.cycleId}}",
+          targetDir: "{{input.targetDir}}"
+        }
+      }),
       agentStep("compose_briefing", agents.morningEditor, {
-        input: "BRIEFING_PAYLOAD:{{nodes.generate_proposals.content.briefingPayload}}"
+        input: "BRIEFING_PAYLOAD:{{nodes.verify_night_patch.content.briefingPayload}}"
       }),
       outputStep("final", { inputFrom: "nodes.compose_briefing.content" })
     ]
@@ -340,6 +350,7 @@ function createTools(
   ctx: WorkflowContextState,
   paths: WatchtowerPaths,
   ledger: IdempotencyLedger,
+  resolved: ResolvedModelProvider,
   inspectOptions: InspectOptions | undefined,
   hangAtStep: string | undefined
 ) {
@@ -391,20 +402,48 @@ function createTools(
       ctx.skippedByLedger = skippedByLedger;
       return {
         proposalCount: proposals.length,
-        skippedByLedger,
+        skippedByLedger
+      };
+    }
+  });
+
+  const verifyNightPatchTool = tool({
+    name: "verify_night_patch",
+    description:
+      "Copy target repo into an isolated temp sandbox, generate a surgical fix for failing tests, and verify with tests.",
+    inputSchema: { cycleId: "string", targetDir: "string" },
+    execute: async ({ cycleId, targetDir }) => {
+      const cycleKey = String(cycleId);
+      const scan = ctx.scanResult;
+      const verifiedPatches = scan
+        ? await runVerifiedNightPatch({
+            targetDir: String(targetDir),
+            scan,
+            proposalsDir: paths.proposalsDir,
+            ledger,
+            cycleId: cycleKey,
+            provider: resolved.provider,
+            providerMode: resolved.mode
+          })
+        : [];
+      ctx.verifiedPatches = verifiedPatches;
+      return {
+        patchCount: verifiedPatches.length,
+        verifiedPassCount: verifiedPatches.filter((p) => p.status === "verified-pass").length,
         briefingPayload: JSON.stringify({
           cycleId: cycleKey,
-          scan: scanFallback,
-          triageItems,
+          scan,
+          triageItems: ctx.triageItems,
           recalledMemories: ctx.recalledMemories,
           recoveredFromCrash: ctx.recoveredFromCrash,
-          skippedByLedger
+          skippedByLedger: ctx.skippedByLedger,
+          verifiedPatches
         })
       };
     }
   });
 
-  return { scanRepoTool, generateProposalsTool };
+  return { scanRepoTool, generateProposalsTool, verifyNightPatchTool };
 }
 
 function hydrateContextFromCheckpoint(
@@ -468,6 +507,7 @@ export async function runNightShiftCycle(
     scanResult: null,
     triageItems: [],
     proposals: [],
+    verifiedPatches: [],
     skippedByLedger: 0,
     recoveredFromCrash: isResuming
   };
@@ -490,10 +530,11 @@ export async function runNightShiftCycle(
   });
 
   const agents = createWatchtowerAgents(resolved.modelId);
-  const { scanRepoTool, generateProposalsTool } = createTools(
+  const { scanRepoTool, generateProposalsTool, verifyNightPatchTool } = createTools(
     ctx,
     paths,
     ledger,
+    resolved,
     options.inspectOptions,
     options.hangAtStep
   );
@@ -501,6 +542,7 @@ export async function runNightShiftCycle(
   const tools = new ToolRegistry();
   tools.register(scanRepoTool);
   tools.register(generateProposalsTool);
+  tools.register(verifyNightPatchTool);
 
   const providers = new ProviderRegistry().register(resolved.provider);
   const runtime = new OmegaRuntime({ tools, providers, memory });
@@ -529,7 +571,12 @@ export async function runNightShiftCycle(
     }
   });
 
-  const workflow = buildWorkflow(agents, "scan_repo", "generate_proposals");
+  const workflow = buildWorkflow(
+    agents,
+    "scan_repo",
+    "generate_proposals",
+    "verify_night_patch"
+  );
   const workflowInput = {
     input: {
       cycleId,
@@ -576,7 +623,8 @@ export async function runNightShiftCycle(
     triageItems: ctx.triageItems,
     recalledMemories: ctx.recalledMemories,
     recoveredFromCrash: isResuming,
-    skippedByLedger: ctx.skippedByLedger
+    skippedByLedger: ctx.skippedByLedger,
+    verifiedPatches: ctx.verifiedPatches
   });
   const parsedBriefing = parseJsonSafe<unknown>(workflowOutput.output);
   const briefing = normalizeBriefing(parsedBriefing, fallbackBriefing);
@@ -601,6 +649,7 @@ export async function runNightShiftCycle(
     scanResult: finalScan,
     triageItems: ctx.triageItems,
     proposals: ctx.proposals,
+    verifiedPatches: ctx.verifiedPatches,
     briefing
   };
 
@@ -648,6 +697,7 @@ export function buildMorningReportData(stateBaseDir: string, targetDir: string):
     recoveries,
     latestTriage,
     latestProposals: latestCycle?.proposals ?? [],
+    latestPatches: latestCycle?.verifiedPatches ?? [],
     latestBriefing: latestCycle?.briefing
       ? normalizeBriefing(latestCycle.briefing, {
           headline: "Night shift completed.",

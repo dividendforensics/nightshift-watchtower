@@ -1,5 +1,10 @@
 import { writeFileSync } from "node:fs";
-import type { MorningReportData, RemediationProposal, TriageItem } from "../types.js";
+import type {
+  MorningReportData,
+  RemediationProposal,
+  TriageItem,
+  VerifiedPatchResult
+} from "../types.js";
 
 function escapeHtml(value: string): string {
   return value
@@ -39,10 +44,38 @@ function proposalRowMarkdown(proposal: RemediationProposal): string {
   return `| \`${proposal.severity}\` | \`${proposal.itemId}\` | ${proposal.title} | ${flag} |`;
 }
 
+function renderPatchesMarkdown(patches: VerifiedPatchResult[]): string[] {
+  if (patches.length === 0) {
+    return ["No sandbox patch verification was needed this shift."];
+  }
+  const lines: string[] = [];
+  for (const patch of patches) {
+    const label =
+      patch.status === "verified-pass"
+        ? `VERIFIED PASS (${patch.testsBefore.failed} failed -> ${patch.testsAfter.failed} failed, ${patch.testsAfter.passed} passed)`
+        : `REJECTED (${patch.reasonIfRejected ?? "tests failed"})`;
+    lines.push(`### ${patch.id} — \`${patch.targetFile}\` (${label})`);
+    lines.push("", patch.summary);
+    if (patch.patchFilePath) {
+      lines.push("", `Apply with: \`git apply "${patch.patchFilePath}"\``);
+    }
+    if (patch.unifiedDiff) {
+      lines.push("", "```diff", patch.unifiedDiff, "```");
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
 export function renderMorningReportMarkdown(data: MorningReportData): string {
   const succeededCycles = data.cycles.filter((c) => c.status === "succeeded").length;
   const readyCount = data.latestProposals.filter((p) => p.status === "ready-for-review").length;
   const decisionCount = data.latestProposals.filter((p) => p.needsHumanDecision).length;
+  const patches = data.latestPatches ?? [];
+  const verifiedPassCount = patches.filter((p) => p.status === "verified-pass").length;
+  const latestScan = data.cycles.at(-1)?.scanResult;
+  const sonarLine = latestScan ? latestScan.sonarStatus.summary : "n/a";
+  const githubLine = latestScan ? latestScan.githubIssues.summary : "n/a";
   const modeLabel =
     data.providerMode === "live"
       ? `Live LLM (${data.modelId})`
@@ -65,8 +98,15 @@ export function renderMorningReportMarkdown(data: MorningReportData): string {
     `| Cycles completed | ${succeededCycles} / ${data.cycles.length} |`,
     `| Findings triaged | ${data.latestTriage.length} (${data.memoryDelta.recurringItemIds.length} recurring, ${data.memoryDelta.newItemIds.length} new) |`,
     `| Proposals ready | ${readyCount} review-ready, ${decisionCount} need human decision |`,
+    `| Verified night patches | ${verifiedPassCount} / ${patches.length} sandbox-verified |`,
     `| Pull-the-plug recoveries | ${data.recoveries.length} |`,
+    `| SonarQube Cloud | ${sonarLine} |`,
+    `| GitHub Issues | ${githubLine} |`,
     `| Provider mode | ${modeLabel} |`,
+    "",
+    "## Verified Night Patches (Sandbox-Tested)",
+    "",
+    ...renderPatchesMarkdown(patches),
     "",
     "## Overnight Wins",
     "",
@@ -172,11 +212,84 @@ function renderTimelineHtml(data: MorningReportData): string {
   return `<div class="timeline">${items}</div>`;
 }
 
+function renderDiffHtml(diff: string): string {
+  if (!diff) {
+    return "";
+  }
+  const linesHtml = diff
+    .split(/\r?\n/)
+    .map((line) => {
+      const escaped = escapeHtml(line);
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        return `<div class="diff-line diff-add">${escaped}</div>`;
+      }
+      if (line.startsWith("-") && !line.startsWith("---")) {
+        return `<div class="diff-line diff-del">${escaped}</div>`;
+      }
+      if (line.startsWith("@@") || line.startsWith("---") || line.startsWith("+++")) {
+        return `<div class="diff-line diff-meta">${escaped}</div>`;
+      }
+      return `<div class="diff-line">${escaped}</div>`;
+    })
+    .join("\n");
+  return `<div class="diff-box">${linesHtml}</div>`;
+}
+
+function renderPatchesHtml(patches: VerifiedPatchResult[]): string {
+  if (patches.length === 0) {
+    return `<p class="muted">No failing tests required sandbox patching during this shift.</p>`;
+  }
+  return patches
+    .map((patch, idx) => {
+      const isPass = patch.status === "verified-pass";
+      const badgeClass = isPass ? "patch-pass" : "patch-reject";
+      const totalAfter = patch.testsAfter.passed + patch.testsAfter.failed;
+      const badgeText = isPass
+        ? `VERIFIED: ${patch.testsAfter.passed}/${totalAfter} TESTS PASS`
+        : "REJECTED — SAFELY DISCARDED";
+      const applyHint = patch.patchFilePath
+        ? `<div class="sub" style="margin-top:8px;">Apply safely: <code>git apply "${escapeHtml(patch.patchFilePath)}"</code> <button type="button" class="copy-btn" data-patch-idx="${idx}">Copy Patch</button></div>`
+        : "";
+      const rejectedHint = patch.reasonIfRejected
+        ? `<p class="muted" style="margin-top:6px;">${escapeHtml(patch.reasonIfRejected)}</p>`
+        : "";
+      return `<div class="patch-card">
+        <div class="patch-head">
+          <div><strong>${escapeHtml(patch.id)}</strong> · <code>${escapeHtml(patch.targetFile)}</code></div>
+          <span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>
+        </div>
+        <div class="sub" style="margin:6px 0 8px;">${escapeHtml(patch.summary)}</div>
+        ${rejectedHint}
+        ${renderDiffHtml(patch.unifiedDiff)}
+        ${applyHint}
+      </div>`;
+    })
+    .join("\n");
+}
+
+function renderIntegrationBadges(data: MorningReportData): string {
+  const latestScan = data.cycles.at(-1)?.scanResult;
+  if (!latestScan) {
+    return "";
+  }
+  const badges: string[] = [];
+  if (latestScan.sonarStatus.status === "ok") {
+    badges.push(`<span class="pill ok-pill">SonarQube: ${escapeHtml(latestScan.sonarStatus.summary)}</span>`);
+  }
+  if (latestScan.githubIssues.status === "ok") {
+    badges.push(`<span class="pill mode">GitHub: ${escapeHtml(latestScan.githubIssues.summary)}</span>`);
+  }
+  return badges.join(" ");
+}
+
 export function renderMorningReportHtml(data: MorningReportData): string {
   const succeeded = data.cycles.filter((c) => c.status === "succeeded").length;
   const ready = data.latestProposals.filter((p) => p.status === "ready-for-review").length;
   const decisions = data.latestProposals.filter((p) => p.needsHumanDecision).length;
+  const patches = data.latestPatches ?? [];
+  const verifiedPass = patches.filter((p) => p.status === "verified-pass").length;
   const modePill = data.providerMode === "live" ? "Live LLM" : "Offline Deterministic";
+  const patchJsonSafe = JSON.stringify(patches.map((p) => p.unifiedDiff)).replaceAll("<", "\\u003c");
 
   return `<!doctype html>
 <html lang="en">
@@ -212,6 +325,17 @@ export function renderMorningReportHtml(data: MorningReportData): string {
     .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
     .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); background: #0f1629; color: var(--text); }
     .pill.mode { border-color: rgba(56,189,248,0.45); color: var(--accent); }
+    .pill.ok-pill { border-color: rgba(52,211,153,0.45); color: var(--ok); }
+    .patch-card { background: #0e1526; border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+    .patch-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .patch-pass { background: rgba(52,211,153,0.18); color: var(--ok); border: 1px solid rgba(52,211,153,0.4); }
+    .patch-reject { background: rgba(251,191,36,0.18); color: var(--warn); border: 1px solid rgba(251,191,36,0.4); }
+    .diff-box { background: #070b15; border: 1px solid var(--border); border-radius: 8px; padding: 10px 0; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+    .diff-line { padding: 1px 12px; white-space: pre; }
+    .diff-add { background: rgba(52,211,153,0.14); color: #86efac; }
+    .diff-del { background: rgba(248,113,113,0.14); color: #fca5a5; }
+    .diff-meta { color: var(--accent); background: rgba(56,189,248,0.08); }
+    .copy-btn { margin-left: 8px; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--border); background: #131b31; color: var(--text); cursor: pointer; font-size: 11px; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 14px; margin-bottom: 22px; }
     .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
     .kpi .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
@@ -247,6 +371,7 @@ export function renderMorningReportHtml(data: MorningReportData): string {
       <div>
         <span class="pill mode">${escapeHtml(modePill)}</span>
         <span class="pill">${escapeHtml(data.modelId)}</span>
+        ${renderIntegrationBadges(data)}
       </div>
     </header>
 
@@ -254,9 +379,15 @@ export function renderMorningReportHtml(data: MorningReportData): string {
       <div class="kpi"><div class="label">Unattended Runtime</div><div class="value">${escapeHtml(formatDuration(data.totalDurationMs))}</div></div>
       <div class="kpi"><div class="label">Cycles Completed</div><div class="value">${succeeded}/${data.cycles.length}</div></div>
       <div class="kpi"><div class="label">Findings Triaged</div><div class="value">${data.latestTriage.length}</div></div>
+      <div class="kpi"><div class="label">Verified Patches</div><div class="value" style="color:var(--ok);">${verifiedPass}/${patches.length}</div></div>
       <div class="kpi"><div class="label">Proposals Ready</div><div class="value">${ready} <span class="sub">(${decisions} decide)</span></div></div>
       <div class="kpi"><div class="label">Crashes Survived</div><div class="value">${data.recoveries.length}</div></div>
     </div>
+
+    <section class="card">
+      <h2>Verified Night Patches (Sandbox-Tested)</h2>
+      ${renderPatchesHtml(patches)}
+    </section>
 
     <section class="card">
       <h2>Executive Summary</h2>
@@ -299,6 +430,19 @@ export function renderMorningReportHtml(data: MorningReportData): string {
 
     <footer>Generated ${escapeHtml(data.generatedAt)} · Target: <code>${escapeHtml(data.targetDir)}</code> · Future AGI Omega + Tirion + SonarQube</footer>
   </div>
+  <script>
+    const PATCH_DIFFS = ${patchJsonSafe};
+    for (const btn of document.querySelectorAll('.copy-btn')) {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.getAttribute('data-patch-idx'));
+        if (navigator.clipboard && PATCH_DIFFS[idx]) {
+          await navigator.clipboard.writeText(PATCH_DIFFS[idx]);
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = 'Copy Patch'; }, 1500);
+        }
+      });
+    }
+  </script>
 </body>
 </html>
 `;

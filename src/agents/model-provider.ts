@@ -1,5 +1,11 @@
 import { createProviderFromModel, type ModelProvider, type ModelRequest, type ModelResponse } from "@future-agi/omega-core";
-import type { MorningBriefing, ProviderMode, ScanResult, TriageItem } from "../types.js";
+import type {
+  MorningBriefing,
+  ProviderMode,
+  ScanResult,
+  TriageItem,
+  VerifiedPatchResult
+} from "../types.js";
 
 export interface ResolvedModelProvider {
   provider: ModelProvider;
@@ -149,18 +155,33 @@ export function buildDeterministicBriefing(input: {
   recalledMemories: string[];
   recoveredFromCrash: boolean;
   skippedByLedger: number;
+  verifiedPatches?: VerifiedPatchResult[];
 }): MorningBriefing {
   const p0 = input.triageItems.filter((i) => i.severity === "P0").length;
   const p1 = input.triageItems.filter((i) => i.severity === "P1").length;
   const recurring = input.triageItems.filter((i) => i.isRecurring).length;
   const decisionItems = input.triageItems.filter((i) => i.needsHumanDecision);
   const blockedItems = input.triageItems.filter((i) => Boolean(i.reasonIfBlocked));
+  const patches = input.verifiedPatches ?? [];
+  const verifiedPass = patches.filter((p) => p.status === "verified-pass");
+  const rejectedPatches = patches.filter((p) => p.status === "rejected-tests-failed");
 
   const wins: string[] = [
     `Completed cycle ${input.cycleId} with ${input.triageItems.length} triaged finding(s) (${p0} P0, ${p1} P1).`,
     `Drafted ${input.triageItems.length} safe Markdown remediation proposal(s) without mutating target source files.`,
     `Omega Memory recalled ${input.recalledMemories.length} prior record(s) and flagged ${recurring} recurring issue(s).`
   ];
+  for (const patch of verifiedPass) {
+    wins.push(
+      `Verified Night Patch ${patch.id} in isolated sandbox: ${patch.targetFile} (${patch.testsAfter.passed}/${patch.testsAfter.passed + patch.testsAfter.failed} tests pass).`
+    );
+  }
+  if (input.scan.sonarStatus.status === "ok") {
+    wins.push(`Live SonarQube check: ${input.scan.sonarStatus.summary}`);
+  }
+  if (input.scan.githubIssues.status === "ok") {
+    wins.push(`Live GitHub check: ${input.scan.githubIssues.summary}`);
+  }
   if (input.recoveredFromCrash) {
     wins.push(
       `Recovered cleanly from an interrupted checkpoint and skipped ${input.skippedByLedger} already-recorded proposal(s).`
@@ -170,7 +191,12 @@ export function buildDeterministicBriefing(input: {
   const honestHiccups: string[] = [];
   if (input.scan.testSummary.executed && input.scan.testSummary.failed > 0) {
     honestHiccups.push(
-      `Target test suite failed (${input.scan.testSummary.failed} failed, ${input.scan.testSummary.passed} passed). Patch was left as a proposal for safe morning review.`
+      `Target test suite failed (${input.scan.testSummary.failed} failed, ${input.scan.testSummary.passed} passed). Patch was verified in an isolated sandbox only; target repo untouched.`
+    );
+  }
+  for (const rejected of rejectedPatches) {
+    honestHiccups.push(
+      `Patch attempt ${rejected.id} discarded: ${rejected.reasonIfRejected ?? "tests failed"}.`
     );
   }
   if (!input.scan.githubIssues.enabled) {

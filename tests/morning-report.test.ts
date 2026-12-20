@@ -69,6 +69,18 @@ describe("morning-report", () => {
           needsHumanDecision: false
         }
       ],
+      latestPatches: [
+        {
+          id: "TEST-FAIL-1",
+          targetFile: "src/orders.mjs",
+          status: "verified-pass",
+          summary: "Rejected negative discounts in isolated sandbox.",
+          testsBefore: { passed: 2, failed: 1 },
+          testsAfter: { passed: 3, failed: 0 },
+          unifiedDiff: "--- a/src/orders.mjs\n+++ b/src/orders.mjs\n-old\n+if (discountPercent < 0) throw new RangeError('neg');",
+          patchFilePath: "proposals/TEST-FAIL-1.patch"
+        }
+      ],
       latestBriefing: {
         headline: "1 P0 caught overnight",
         executiveSummary: "Everything survived a pull-the-plug test.",
@@ -97,7 +109,11 @@ describe("morning-report", () => {
     expect(md).toContain("6h 0m 0s");
     expect(md).toContain("cycle-crash");
     expect(md).toContain("Honest Hiccups");
+    expect(md).toContain("VERIFIED PASS");
+    expect(md).toContain("```diff");
     expect(html).toContain("Discount &lt;negative&gt; test fails");
+    expect(html).toContain("VERIFIED: 3/3 TESTS PASS");
+    expect(html).toContain("Copy Patch");
     expect(html).toContain("Pull-the-Plug Resilience Log");
 
     const dir = mkdtempSync(join(tmpdir(), "ns-rep-"));

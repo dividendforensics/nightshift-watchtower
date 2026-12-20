@@ -11,8 +11,9 @@ flowchart LR
   Input["Shift Input\n(targetDir, cycleId)"] --> Scan["scan_repo\n(toolStep + retry)"]
   Scan --> Triage["triage_findings\n(Omega agentStep + Omega Memory)"]
   Triage --> Proposals["generate_proposals\n(idempotent ledger toolStep)"]
-  Proposals --> Briefing["compose_briefing\n(Omega morningEditor agentStep)"]
-  Briefing --> Out["Morning Report\n(MD + HTML Dashboard)"]
+  Proposals --> Verify["verify_night_patch\n(Isolated sandbox + test gate)"]
+  Verify --> Briefing["compose_briefing\n(Omega morningEditor agentStep)"]
+  Briefing --> Out["Morning Report\n(MD + HTML Dashboard + Diff)"]
 
   Scan -. "atomic checkpoint" .-> CP[("checkpoint.json\n+ ledger.jsonl")]
   Triage -. "atomic checkpoint" .-> CP
@@ -20,7 +21,7 @@ flowchart LR
 ```
 
 ### How Both Hackathon Tools Work Together
-- **Future AGI Omega (`@future-agi/omega-core`)**: Orchestrates the multi-agent overnight workflow (`defineWorkflow`, `AgentWorkflowRunner`, `toolStep`, `agentStep`), persists cross-cycle context in Omega `InMemoryMemoryStore` via atomic JSON snapshots (cross-platform on Windows, macOS, and Linux — avoiding symlink lock errors), and guarantees crash survival via atomic `workflow.checkpointed` snapshots + `runner.resume(...)`.
+- **Future AGI Omega (`@future-agi/omega-core`)**: Orchestrates the multi-agent overnight workflow (`defineWorkflow`, `AgentWorkflowRunner`, `toolStep`, `agentStep`), verifies candidate fixes inside an isolated temporary sandbox (`verify_night_patch`) before emitting `.patch` diffs, persists cross-cycle context in Omega `InMemoryMemoryStore` via atomic JSON snapshots (cross-platform on Windows, macOS, and Linux — avoiding symlink lock errors), and guarantees crash survival via atomic `workflow.checkpointed` snapshots + `runner.resume(...)`.
 - **Sonar Tirion & SonarQube**: Codebase is designed for strict SonarQube Quality Gate compliance (clean modular TypeScript, `execFileSync` arg arrays with zero shell interpolation, zero hardcoded secrets, >=80% Vitest v8 coverage in `coverage/lcov.info`). Run `sonar-project.properties` directly against SonarQube Cloud.
 
 ## 60-Second Quickstart

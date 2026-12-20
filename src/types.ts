@@ -13,6 +13,20 @@ export type ProposalStatus = "ready-for-review" | "needs-human-decision" | "bloc
 
 export type ProviderMode = "live" | "offline-deterministic";
 
+export type VerifiedPatchStatus = "verified-pass" | "rejected-tests-failed" | "skipped";
+
+export interface VerifiedPatchResult {
+  id: string;
+  targetFile: string;
+  status: VerifiedPatchStatus;
+  summary: string;
+  testsBefore: { passed: number; failed: number };
+  testsAfter: { passed: number; failed: number };
+  unifiedDiff: string;
+  patchFilePath?: string;
+  reasonIfRejected?: string;
+}
+
 export interface CodeMarkerFinding {
   tag: "TODO" | "FIXME" | "HACK";
   file: string;
@@ -174,6 +188,7 @@ export interface ShiftCycleRecord {
   scanResult: ScanResult;
   triageItems: TriageItem[];
   proposals: RemediationProposal[];
+  verifiedPatches?: VerifiedPatchResult[];
   briefing: MorningBriefing;
   error?: string;
 }
@@ -190,6 +205,7 @@ export interface MorningReportData {
   recoveries: RecoveryEvent[];
   latestTriage: TriageItem[];
   latestProposals: RemediationProposal[];
+  latestPatches?: VerifiedPatchResult[];
   latestBriefing: MorningBriefing;
   memoryDelta: {
     recalledCount: number;
