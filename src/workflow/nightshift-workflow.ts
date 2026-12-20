@@ -1,0 +1,511 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  AgentWorkflowRunner,
+  InMemoryMemoryStore,
+  OmegaRuntime,
+  ProviderRegistry,
+  ToolRegistry,
+  agentStep,
+  defineWorkflow,
+  inputStep,
+  outputStep,
+  tool,
+  toolStep,
+  type AgentWorkflow,
+  type AgentWorkflowCheckpoint,
+  type AgentWorkflowRunOutput
+} from "@future-agi/omega-core";
+import {
+  buildDeterministicBriefing,
+  buildDeterministicTriage,
+  resolveModelProvider,
+  type ResolvedModelProvider
+} from "../agents/model-provider.js";
+import { createWatchtowerAgents } from "../agents/specs.js";
+import {
+  AtomicCheckpointStore,
+  IdempotencyLedger,
+  ShiftLogStore,
+  ensureWatchtowerDirs,
+  resolveWatchtowerPaths,
+  type WatchtowerPaths
+} from "../storage/state-store.js";
+import { generateRemediationProposals } from "../tools/remediation.js";
+import { inspectRepository, type InspectOptions } from "../tools/repo-scanner.js";
+import type {
+  MorningBriefing,
+  MorningReportData,
+  RemediationProposal,
+  ScanResult,
+  ShiftCycleRecord,
+  TriageItem
+} from "../types.js";
+
+export interface NightShiftCycleOptions {
+  targetDir: string;
+  stateBaseDir: string;
+  cycleId?: string;
+  inspectOptions?: InspectOptions;
+  hangAtStep?: string;
+  resolvedProvider?: ResolvedModelProvider;
+  onCheckpointSaved?: (phase: string, superstep: number) => void;
+}
+
+export interface NightShiftCycleResult {
+  record: ShiftCycleRecord;
+  workflowOutput: AgentWorkflowRunOutput;
+  paths: WatchtowerPaths;
+}
+
+interface WorkflowContextState {
+  recalledMemories: string[];
+  scanResult: ScanResult | null;
+  triageItems: TriageItem[];
+  proposals: RemediationProposal[];
+  skippedByLedger: number;
+  recoveredFromCrash: boolean;
+}
+
+function parseJsonSafe<T>(raw: unknown): T | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  const jsonStart = trimmed.indexOf("{");
+  const jsonEnd = trimmed.lastIndexOf("}");
+  if (jsonStart < 0 || jsonEnd <= jsonStart) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as T;
+  } catch {
+    return null;
+  }
+}
+
+function resolveWorkspaceId(targetDir: string): string {
+  const cleaned = targetDir.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return cleaned.slice(-48) || "nightshift-watchtower";
+}
+
+async function loadOmegaMemoryStore(memoryFile: string): Promise<InMemoryMemoryStore> {
+  const memory = new InMemoryMemoryStore();
+  if (!existsSync(memoryFile)) {
+    return memory;
+  }
+  try {
+    const raw = readFileSync(memoryFile, "utf8");
+    const snapshot = JSON.parse(raw) as Parameters<InMemoryMemoryStore["restoreSnapshot"]>[0];
+    await memory.restoreSnapshot(snapshot);
+  } catch {
+    // Corrupted or unreadable snapshot starts fresh rather than crashing the overnight shift.
+  }
+  return memory;
+}
+
+async function persistOmegaMemoryStore(
+  memory: InMemoryMemoryStore,
+  memoryFile: string
+): Promise<void> {
+  const snapshot = await memory.exportSnapshot();
+  const tempPath = `${memoryFile}.tmp`;
+  writeFileSync(tempPath, JSON.stringify(snapshot), "utf8");
+  renameSync(tempPath, memoryFile);
+}
+
+async function recallPriorMemories(
+  memory: InMemoryMemoryStore,
+  workspaceId: string
+): Promise<string[]> {
+  try {
+    const records = await memory.list("workspace");
+    return records
+      .filter((rec) => rec.workspaceId === workspaceId)
+      .slice(-20)
+      .map((rec) => rec.content);
+  } catch {
+    return [];
+  }
+}
+
+async function saveCycleMemory(
+  memory: InMemoryMemoryStore,
+  memoryFile: string,
+  workspaceId: string,
+  cycleId: string,
+  triageItems: TriageItem[]
+): Promise<void> {
+  const summary =
+    triageItems.length === 0
+      ? `Cycle ${cycleId}: clean repository, zero findings.`
+      : `Cycle ${cycleId}: ${triageItems.map((item) => `${item.id}(${item.severity})`).join(", ")}`;
+  await memory.put({
+    scope: "workspace",
+    workspaceId,
+    content: summary,
+    tags: ["nightshift", cycleId],
+    importance: triageItems.some((item) => item.severity === "P0") ? 0.95 : 0.7
+  });
+  await persistOmegaMemoryStore(memory, memoryFile);
+}
+
+function buildWorkflow(
+  agents: ReturnType<typeof createWatchtowerAgents>,
+  scanToolName: string,
+  proposalToolName: string
+): AgentWorkflow {
+  return defineWorkflow({
+    id: "nightshift-watchtower-v1",
+    name: "NightShift Watchtower Overnight Cycle",
+    steps: [
+      inputStep("input"),
+      toolStep("scan_repo", scanToolName, {
+        arguments: {
+          cycleId: "{{input.cycleId}}",
+          targetDir: "{{input.targetDir}}"
+        },
+        retry: { maxAttempts: 2, backoffMs: 50 }
+      }),
+      agentStep("triage_findings", agents.triageSpecialist, {
+        input: "TRIAGE_PAYLOAD:{{nodes.scan_repo.content.triagePayload}}"
+      }),
+      toolStep("generate_proposals", proposalToolName, {
+        arguments: {
+          cycleId: "{{input.cycleId}}",
+          rawTriage: "{{nodes.triage_findings.content}}"
+        }
+      }),
+      agentStep("compose_briefing", agents.morningEditor, {
+        input: "BRIEFING_PAYLOAD:{{nodes.generate_proposals.content.briefingPayload}}"
+      }),
+      outputStep("final", { inputFrom: "nodes.compose_briefing.content" })
+    ]
+  }).workflow;
+}
+
+function createTools(
+  ctx: WorkflowContextState,
+  paths: WatchtowerPaths,
+  ledger: IdempotencyLedger,
+  inspectOptions: InspectOptions | undefined,
+  hangAtStep: string | undefined
+) {
+  const scanRepoTool = tool({
+    name: "scan_repo",
+    description: "Inspect repository code markers, dependencies, git health, and test suite.",
+    inputSchema: { cycleId: "string", targetDir: "string" },
+    execute: async ({ targetDir }) => {
+      const scanResult = await inspectRepository(String(targetDir), inspectOptions);
+      ctx.scanResult = scanResult;
+      return {
+        scannedAt: scanResult.scannedAt,
+        markerCount: scanResult.codeMarkers.length,
+        dependencyCount: scanResult.dependencies.length,
+        failedTests: scanResult.testSummary.failed,
+        triagePayload: JSON.stringify({
+          scan: scanResult,
+          recalledMemories: ctx.recalledMemories
+        })
+      };
+    }
+  });
+
+  const generateProposalsTool = tool({
+    name: "generate_proposals",
+    description: "Draft safe idempotent Markdown remediation proposals without mutating target code.",
+    inputSchema: { cycleId: "string", rawTriage: "string" },
+    execute: async ({ cycleId, rawTriage }) => {
+      if (hangAtStep === "generate_proposals") {
+        // Keep the process alive so the pull-the-plug harness can kill it after prior checkpoint persisted.
+        await new Promise(() => setInterval(() => undefined, 1_000));
+      }
+      const cycleKey = String(cycleId);
+      const parsed = parseJsonSafe<{ triageItems?: TriageItem[] }>(rawTriage);
+      const scanFallback = ctx.scanResult;
+      const triageItems =
+        Array.isArray(parsed?.triageItems) && parsed.triageItems.length >= 0
+          ? parsed.triageItems
+          : scanFallback
+            ? buildDeterministicTriage(scanFallback, ctx.recalledMemories)
+            : [];
+      ctx.triageItems = triageItems;
+      const { proposals, skippedByLedger } = generateRemediationProposals(
+        triageItems,
+        paths.proposalsDir,
+        ledger,
+        cycleKey
+      );
+      ctx.proposals = proposals;
+      ctx.skippedByLedger = skippedByLedger;
+      return {
+        proposalCount: proposals.length,
+        skippedByLedger,
+        briefingPayload: JSON.stringify({
+          cycleId: cycleKey,
+          scan: scanFallback,
+          triageItems,
+          recalledMemories: ctx.recalledMemories,
+          recoveredFromCrash: ctx.recoveredFromCrash,
+          skippedByLedger
+        })
+      };
+    }
+  });
+
+  return { scanRepoTool, generateProposalsTool };
+}
+
+function hydrateContextFromCheckpoint(
+  checkpoint: AgentWorkflowCheckpoint,
+  ctx: WorkflowContextState
+): void {
+  const nodeOutputs = (checkpoint as unknown as { state?: { nodes?: Record<string, unknown> } }).state
+    ?.nodes;
+  if (!nodeOutputs) {
+    return;
+  }
+  const scanOutput = nodeOutputs.scan_repo as { content?: { triagePayload?: string } } | undefined;
+  if (scanOutput?.content?.triagePayload) {
+    const parsed = parseJsonSafe<{ scan?: ScanResult; recalledMemories?: string[] }>(
+      scanOutput.content.triagePayload
+    );
+    if (parsed?.scan) {
+      ctx.scanResult = parsed.scan;
+    }
+    if (Array.isArray(parsed?.recalledMemories)) {
+      ctx.recalledMemories = parsed.recalledMemories;
+    }
+  }
+  const triageOutput = nodeOutputs.triage_findings as { content?: string } | undefined;
+  if (triageOutput?.content) {
+    const parsed = parseJsonSafe<{ triageItems?: TriageItem[] }>(triageOutput.content);
+    if (Array.isArray(parsed?.triageItems)) {
+      ctx.triageItems = parsed.triageItems;
+    }
+  }
+}
+
+export async function runNightShiftCycle(
+  options: NightShiftCycleOptions
+): Promise<NightShiftCycleResult> {
+  const paths = resolveWatchtowerPaths(options.stateBaseDir);
+  ensureWatchtowerDirs(paths);
+
+  const checkpointStore = new AtomicCheckpointStore(paths.checkpointFile, paths.checkpointsLogFile);
+  const ledger = new IdempotencyLedger(paths.ledgerFile);
+  const logStore = new ShiftLogStore(paths.shiftLogFile, paths.cyclesFile, paths.recoveriesFile);
+  const resolved = options.resolvedProvider ?? resolveModelProvider();
+  const memory = await loadOmegaMemoryStore(paths.memoryFile);
+
+  const startedAt = new Date().toISOString();
+  const startMs = Date.now();
+  const savedEnvelope = checkpointStore.load();
+  const isResuming = savedEnvelope !== null;
+  const cycleId = isResuming
+    ? savedEnvelope.cycleId
+    : (options.cycleId ?? `cycle-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+
+  const workspaceId = resolveWorkspaceId(options.targetDir);
+  const recalledMemories = await recallPriorMemories(memory, workspaceId);
+  const ctx: WorkflowContextState = {
+    recalledMemories,
+    scanResult: null,
+    triageItems: [],
+    proposals: [],
+    skippedByLedger: 0,
+    recoveredFromCrash: isResuming
+  };
+
+  if (isResuming) {
+    hydrateContextFromCheckpoint(savedEnvelope.checkpoint as unknown as AgentWorkflowCheckpoint, ctx);
+    logStore.log(
+      "process.crash_detected",
+      `Detected incomplete checkpoint for ${cycleId}; preparing recovery.`,
+      { cycleId }
+    );
+  } else {
+    logStore.log("cycle.started", `Starting cycle ${cycleId} on ${options.targetDir}.`, {
+      cycleId,
+      data: { providerMode: resolved.mode, modelId: resolved.modelId }
+    });
+  }
+  logStore.log("memory.recalled", `Recalled ${recalledMemories.length} Omega memory record(s).`, {
+    cycleId
+  });
+
+  const agents = createWatchtowerAgents(resolved.modelId);
+  const { scanRepoTool, generateProposalsTool } = createTools(
+    ctx,
+    paths,
+    ledger,
+    options.inspectOptions,
+    options.hangAtStep
+  );
+
+  const tools = new ToolRegistry();
+  tools.register(scanRepoTool);
+  tools.register(generateProposalsTool);
+
+  const providers = new ProviderRegistry().register(resolved.provider);
+  const runtime = new OmegaRuntime({ tools, providers, memory });
+
+  const runner = new AgentWorkflowRunner({
+    runtime,
+    agents: [agents.triageSpecialist, agents.remediationArchitect, agents.morningEditor],
+    onEvent: (event) => {
+      if (event.kind !== "workflow.checkpointed") {
+        return;
+      }
+      const cp = event.checkpoint as unknown as Record<string, unknown>;
+      checkpointStore.save({
+        cycleId,
+        workflowRunId: event.workflowRunId,
+        savedAt: new Date().toISOString(),
+        checkpoint: cp
+      });
+      const phase = typeof cp.phase === "string" ? cp.phase : "unknown";
+      const superstep = typeof cp.superstep === "number" ? cp.superstep : -1;
+      logStore.log("checkpoint.saved", `Saved checkpoint ${phase} at superstep ${superstep}.`, {
+        cycleId,
+        data: { phase, superstep, nextNodeIds: cp.nextNodeIds }
+      });
+      options.onCheckpointSaved?.(phase, superstep);
+    }
+  });
+
+  const workflow = buildWorkflow(agents, "scan_repo", "generate_proposals");
+  const workflowInput = {
+    input: {
+      cycleId,
+      targetDir: options.targetDir
+    }
+  };
+
+  let workflowOutput: AgentWorkflowRunOutput;
+  if (isResuming) {
+    const savedCp = savedEnvelope.checkpoint as unknown as AgentWorkflowCheckpoint;
+    const skippedNodes = Array.isArray(savedCp.completedNodeIds)
+      ? [...savedCp.completedNodeIds]
+      : [];
+    const resumedNodes = Array.isArray(savedCp.nextNodeIds) ? [...savedCp.nextNodeIds] : [];
+    const resumeStart = Date.now();
+    workflowOutput = await runner.resume(workflow, workflowInput, { checkpoint: savedCp });
+    const resumeDurationMs = Date.now() - resumeStart;
+
+    logStore.recordRecovery({
+      cycleId,
+      detectedAt: startedAt,
+      resumedAt: new Date().toISOString(),
+      savedPhase: savedCp.phase,
+      savedSuperstep: savedCp.superstep,
+      skippedNodes,
+      resumedNodes,
+      resumeDurationMs,
+      note: `Resumed without re-running ${skippedNodes.join(", ") || "any completed step"}.`
+    });
+    logStore.log("cycle.resumed", `Recovered cycle ${cycleId} from superstep ${savedCp.superstep}.`, {
+      cycleId,
+      data: { skippedNodes, resumedNodes, resumeDurationMs }
+    });
+  } else {
+    workflowOutput = await runner.run(workflow, workflowInput);
+  }
+
+  checkpointStore.clear();
+
+  const finalScan = ctx.scanResult ?? (await inspectRepository(options.targetDir, { runTests: false }));
+  const parsedBriefing = parseJsonSafe<MorningBriefing>(workflowOutput.output);
+  const briefing =
+    parsedBriefing ??
+    buildDeterministicBriefing({
+      cycleId,
+      scan: finalScan,
+      triageItems: ctx.triageItems,
+      recalledMemories: ctx.recalledMemories,
+      recoveredFromCrash: isResuming,
+      skippedByLedger: ctx.skippedByLedger
+    });
+
+  await saveCycleMemory(memory, paths.memoryFile, workspaceId, cycleId, ctx.triageItems);
+  logStore.log("memory.saved", `Persisted cycle ${cycleId} summary to Omega Memory snapshot.`, {
+    cycleId
+  });
+
+  const completedAt = new Date().toISOString();
+  const record: ShiftCycleRecord = {
+    cycleId,
+    startedAt,
+    completedAt,
+    durationMs: Date.now() - startMs,
+    providerMode: resolved.mode,
+    modelId: resolved.modelId,
+    targetDir: options.targetDir,
+    status: workflowOutput.status === "succeeded" ? "succeeded" : "failed",
+    resumedFromCrash: isResuming,
+    recalledMemories: ctx.recalledMemories,
+    scanResult: finalScan,
+    triageItems: ctx.triageItems,
+    proposals: ctx.proposals,
+    briefing
+  };
+
+  logStore.recordCycle(record);
+  logStore.log("cycle.completed", `Cycle ${cycleId} finished with status ${record.status}.`, {
+    cycleId,
+    data: {
+      findings: record.triageItems.length,
+      proposals: record.proposals.length,
+      resumedFromCrash: record.resumedFromCrash
+    }
+  });
+
+  return { record, workflowOutput, paths };
+}
+
+export function buildMorningReportData(stateBaseDir: string, targetDir: string): MorningReportData {
+  const paths = resolveWatchtowerPaths(stateBaseDir);
+  const logStore = new ShiftLogStore(paths.shiftLogFile, paths.cyclesFile, paths.recoveriesFile);
+  const cycles = logStore.readCycles();
+  const recoveries = logStore.readRecoveries();
+  const timeline = logStore.readEvents();
+
+  const firstCycle = cycles[0];
+  const latestCycle = cycles.at(-1);
+  const shiftStartedAt = firstCycle?.startedAt ?? new Date().toISOString();
+  const shiftEndedAt = latestCycle?.completedAt ?? new Date().toISOString();
+  const totalDurationMs = Math.max(
+    0,
+    new Date(shiftEndedAt).getTime() - new Date(shiftStartedAt).getTime()
+  );
+  const latestTriage = latestCycle?.triageItems ?? [];
+  const recurringItemIds = latestTriage.filter((i) => i.isRecurring).map((i) => i.id);
+  const newItemIds = latestTriage.filter((i) => !i.isRecurring).map((i) => i.id);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    shiftStartedAt,
+    shiftEndedAt,
+    totalDurationMs,
+    targetDir: latestCycle?.targetDir ?? targetDir,
+    providerMode: latestCycle?.providerMode ?? "offline-deterministic",
+    modelId: latestCycle?.modelId ?? "offline-watchtower",
+    cycles,
+    recoveries,
+    latestTriage,
+    latestProposals: latestCycle?.proposals ?? [],
+    latestBriefing: latestCycle?.briefing ?? {
+      headline: "No completed shift cycles yet.",
+      executiveSummary: "Run `npm run shift:once` or `npm run shift:daemon` to begin.",
+      wins: [],
+      honestHiccups: ["No shift data recorded yet."],
+      humanDecisionsNeeded: [],
+      coffeeNote: "Waiting for the first night shift."
+    },
+    memoryDelta: {
+      recalledCount: latestCycle?.recalledMemories.length ?? 0,
+      recurringItemIds,
+      newItemIds
+    },
+    timeline
+  };
+}

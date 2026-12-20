@@ -1,0 +1,35 @@
+{
+  "name": "nightshift-watchtower",
+  "version": "1.0.0",
+  "description": "Autonomous overnight repository maintenance agent team built with Tirion, SonarQube, and Future AGI Omega.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "nightshift": "./dist/cli.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "shift:once": "tsx src/cli.ts once",
+    "shift:resume": "tsx src/cli.ts resume",
+    "shift:daemon": "tsx src/cli.ts daemon",
+    "shift:report": "tsx src/cli.ts report",
+    "test:pull-the-plug": "tsx src/cli.ts pull-the-plug-demo"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "@vitest/coverage-v8": "^3.2.7",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.7"
+  }
+}

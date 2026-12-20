@@ -1,0 +1,14 @@
+{
+  "name": "sample-order-service",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "left-pad": "latest"
+  },
+  "devDependencies": {
+    "mock-lint": "*"
+  }
+}

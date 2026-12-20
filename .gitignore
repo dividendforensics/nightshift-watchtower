@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+.nightshift/state/
+.nightshift/logs/
+.nightshift/reports/
+.nightshift/proposals/
+.omega/
+*.log
+.DS_Store
+Thumbs.db
