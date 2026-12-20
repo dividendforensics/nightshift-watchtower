@@ -122,7 +122,7 @@ export function normalizeStringArray(value: unknown, fallback: string[]): string
     return fallback;
   }
   const numbered = text
-    .split(/(?:^|\s+)\d+\.\s+/)
+    .split(/\b\d{1,3}\. /)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
   if (numbered.length > 1) {
@@ -225,22 +225,33 @@ function parseJsonSafe<T>(raw: unknown): T | null {
   }
 }
 
+function trimDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "-") {
+    start += 1;
+  }
+  while (end > start && value[end - 1] === "-") {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
 function resolveWorkspaceId(targetDir: string): string {
-  const cleaned = targetDir.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const cleaned = trimDashes(targetDir.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   return cleaned.slice(-48) || "nightshift-watchtower";
 }
 
 async function loadOmegaMemoryStore(memoryFile: string): Promise<InMemoryMemoryStore> {
   const memory = new InMemoryMemoryStore();
-  if (!existsSync(memoryFile)) {
-    return memory;
-  }
-  try {
-    const raw = readFileSync(memoryFile, "utf8");
-    const snapshot = JSON.parse(raw) as Parameters<InMemoryMemoryStore["restoreSnapshot"]>[0];
-    await memory.restoreSnapshot(snapshot);
-  } catch {
-    // Corrupted or unreadable snapshot starts fresh rather than crashing the overnight shift.
+  if (existsSync(memoryFile)) {
+    try {
+      const raw = readFileSync(memoryFile, "utf8");
+      const snapshot = JSON.parse(raw) as Parameters<InMemoryMemoryStore["restoreSnapshot"]>[0];
+      await memory.restoreSnapshot(snapshot);
+    } catch {
+      // Corrupted or unreadable snapshot starts fresh rather than crashing the overnight shift.
+    }
   }
   return memory;
 }

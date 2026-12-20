@@ -3,8 +3,20 @@ import { join } from "node:path";
 import type { IdempotencyLedger } from "../storage/state-store.js";
 import type { ProposalStatus, RemediationProposal, TriageItem } from "../types.js";
 
+function trimDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "-") {
+    start += 1;
+  }
+  while (end > start && value[end - 1] === "-") {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
 function slugifyId(rawId: string): string {
-  const cleaned = rawId.toLowerCase().replace(/[^a-z0-9-_]+/g, "-").replace(/^-+|-+$/g, "");
+  const cleaned = trimDashes(rawId.toLowerCase().replace(/[^a-z0-9-_]+/g, "-"));
   return cleaned || "finding";
 }
 

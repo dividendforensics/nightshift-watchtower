@@ -13,7 +13,7 @@ import type {
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "coverage", ".nightshift", ".omega"]);
 const SCANNABLE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".md"]);
-const MARKER_PATTERN = /\b(TODO|FIXME|HACK)\b[:\s-]*(.*)$/;
+const MARKER_PATTERN = /\b(TODO|FIXME|HACK)\b/;
 const LARGE_FILE_LINE_THRESHOLD = 300;
 const MAX_MARKERS = 40;
 
@@ -67,14 +67,29 @@ export function scanCodeMarkers(targetDir: string): {
   return { codeMarkers, largeFiles };
 }
 
+function trimMarkerPrefix(value: string): string {
+  let start = 0;
+  while (start < value.length) {
+    const ch = value[start];
+    if (ch === ":" || ch === "-" || ch === " " || ch === "\t") {
+      start += 1;
+    } else {
+      break;
+    }
+  }
+  return value.slice(start).trim();
+}
+
 function inspectFileLines(relPath: string, lines: string[], out: CodeMarkerFinding[]): void {
   for (let idx = 0; idx < lines.length && out.length < MAX_MARKERS; idx += 1) {
-    const match = MARKER_PATTERN.exec(lines[idx] ?? "");
+    const line = lines[idx] ?? "";
+    const match = MARKER_PATTERN.exec(line);
     if (!match) {
       continue;
     }
     const tag = match[1] as "TODO" | "FIXME" | "HACK";
-    const text = (match[2] ?? "").trim().slice(0, 160);
+    const rawTail = line.slice(match.index + match[0].length);
+    const text = trimMarkerPrefix(rawTail).slice(0, 160);
     out.push({ tag, file: relPath, line: idx + 1, text: text || `${tag} marker detected` });
   }
 }
@@ -188,9 +203,30 @@ function parseAuditVulnerabilities(rawJson: string): DependencyFinding[] {
   }
 }
 
+const FIXED_GIT_PATHS = [
+  "C:\\Program Files\\Git\\cmd\\git.exe",
+  "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
+  "/usr/bin/git",
+  "/usr/local/bin/git",
+  "/opt/homebrew/bin/git"
+];
+
+function resolveGitBinary(): string | null {
+  for (const candidate of FIXED_GIT_PATHS) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function execGit(targetDir: string, args: string[], timeoutMs = 10_000): string | null {
+  const gitBin = resolveGitBinary();
+  if (!gitBin) {
+    return null;
+  }
   try {
-    return execFileSync("git", args, {
+    return execFileSync(gitBin, args, {
       cwd: targetDir,
       encoding: "utf8",
       timeout: timeoutMs,
