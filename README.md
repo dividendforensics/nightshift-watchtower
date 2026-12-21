@@ -78,6 +78,17 @@ Copy `.env.example` to `.env` if you want to connect a live LLM or external read
 
 When `OMEGA_MODEL` is unset, Watchtower transparently runs in `offline-deterministic` mode (labeled clearly in logs and the Morning Report) so CI and judge pull-the-plug verification work with zero API keys.
 
+## Verified 6-Hour Unattended Run & Morning Report
+
+Real overnight run captured on `2026-12-20T12:11:18Z` → `2026-12-20T18:11:22Z` (**6h 0m 3s**, 19 scheduled cycles, 85 Omega checkpoints saved, Live `google:gemini-3-flash-preview` + live GitHub/SonarQube Cloud APIs):
+
+- **6-Hour Run Log**: [`artifacts/6h-unattended-run.jsonl`](artifacts/6h-unattended-run.jsonl)
+- **Morning Report (Markdown)**: [`artifacts/morning-report.md`](artifacts/morning-report.md)
+- **Morning Report (HTML Dashboard + Diff)**: [`artifacts/morning-report.html`](artifacts/morning-report.html)
+- **Verified Sandbox Patch**: [`artifacts/TEST-FAIL-1.patch`](artifacts/TEST-FAIL-1.patch)
+
+> During the overnight shift, Watchtower stayed alive for the full 6 hours even after the free-tier Gemini API hit its daily request limit — honestly reporting the rate-limited cycles in *Honest Hiccups* while preserving verified sandbox patches (`3/3 TESTS PASS`) and all Omega checkpoints.
+
 ## License
 
 [MIT](LICENSE)

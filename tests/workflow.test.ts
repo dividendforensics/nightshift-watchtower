@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runShiftDaemon } from "../src/daemon/shift-daemon.js";
+import { ShiftLogStore, resolveWatchtowerPaths } from "../src/storage/state-store.js";
 import {
   buildMorningReportData,
   normalizeBriefing,
@@ -132,5 +133,39 @@ describe("nightshift workflow & daemon", () => {
     expect(items[0]?.source).toBe("testSummary");
     expect(items[1]?.category).toBe("dependency");
     expect(items[1]?.severity).toBe("P1");
+  });
+
+  it("preserves latest succeeded cycle findings when later cycles fail from rate limits", async () => {
+    const stateDir = createTempDir();
+    const targetDir = join(process.cwd(), "examples", "sample-target-repo");
+
+    const ok = await runNightShiftCycle({
+      targetDir,
+      stateBaseDir: stateDir,
+      cycleId: "cycle-good",
+      inspectOptions: { runTests: true }
+    });
+    expect(ok.record.status).toBe("succeeded");
+
+    const paths = resolveWatchtowerPaths(stateDir);
+    const logStore = new ShiftLogStore(paths.shiftLogFile, paths.cyclesFile, paths.recoveriesFile);
+    logStore.recordCycle({
+      ...ok.record,
+      cycleId: "cycle-rate-limited",
+      startedAt: "2026-12-20T18:00:00.000Z",
+      completedAt: "2026-12-20T18:00:02.000Z",
+      status: "failed",
+      triageItems: [],
+      proposals: [],
+      verifiedPatches: []
+    });
+
+    const data = buildMorningReportData(stateDir, targetDir);
+    expect(data.cycles).toHaveLength(2);
+    expect(data.latestTriage.length).toBeGreaterThanOrEqual(1);
+    expect(data.latestPatches?.length).toBeGreaterThanOrEqual(1);
+    expect(
+      data.latestBriefing.honestHiccups.some((h) => h.includes("1 of 2 overnight cycle(s)"))
+    ).toBe(true);
   });
 });

@@ -1,0 +1,10 @@
+--- a/src/orders.mjs
++++ b/src/orders.mjs
+@@ -12,4 +12,7 @@
+ export function applyDiscount(subtotalCents, discountPercent) {
+   // FIXME: Reject negative discount percentages instead of silently inflating the total.
++  if (discountPercent < 0) {
++    throw new RangeError("Discount percentage cannot be negative");
++  }
+   const reduction = Math.round((subtotalCents * discountPercent) / 100);
+   return subtotalCents - reduction;

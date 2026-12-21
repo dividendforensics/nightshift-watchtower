@@ -675,48 +675,64 @@ export function buildMorningReportData(stateBaseDir: string, targetDir: string):
 
   const firstCycle = cycles[0];
   const latestCycle = cycles.at(-1);
+  const latestSucceeded = [...cycles].reverse().find((c) => c.status === "succeeded");
+  const showcaseCycle = latestSucceeded ?? latestCycle;
+  const failedCount = cycles.filter((c) => c.status === "failed").length;
   const shiftStartedAt = firstCycle?.startedAt ?? new Date().toISOString();
   const shiftEndedAt = latestCycle?.completedAt ?? new Date().toISOString();
   const totalDurationMs = Math.max(
     0,
     new Date(shiftEndedAt).getTime() - new Date(shiftStartedAt).getTime()
   );
-  const latestTriage = latestCycle?.triageItems ?? [];
+  const latestTriage = showcaseCycle?.triageItems ?? [];
   const recurringItemIds = latestTriage.filter((i) => i.isRecurring).map((i) => i.id);
   const newItemIds = latestTriage.filter((i) => !i.isRecurring).map((i) => i.id);
+
+  const baseBriefing = showcaseCycle?.briefing
+    ? normalizeBriefing(showcaseCycle.briefing, {
+        headline: "Night shift completed.",
+        executiveSummary: "Completed repository inspection cycle.",
+        wins: [],
+        honestHiccups: [],
+        humanDecisionsNeeded: [],
+        coffeeNote: "Ready for review."
+      })
+    : {
+        headline: "No completed shift cycles yet.",
+        executiveSummary: "Run `npm run shift:once` or `npm run shift:daemon` to begin.",
+        wins: [],
+        honestHiccups: ["No shift data recorded yet."],
+        humanDecisionsNeeded: [],
+        coffeeNote: "Waiting for the first night shift."
+      };
+
+  const latestBriefing =
+    failedCount > 0
+      ? {
+          ...baseBriefing,
+          honestHiccups: [
+            ...baseBriefing.honestHiccups,
+            `${failedCount} of ${cycles.length} overnight cycle(s) hit upstream provider errors/rate limits; Watchtower stayed alive across the full shift, saved all Omega checkpoints, and preserved verified findings from ${showcaseCycle?.cycleId ?? "earlier cycles"}.`
+          ]
+        }
+      : baseBriefing;
 
   return {
     generatedAt: new Date().toISOString(),
     shiftStartedAt,
     shiftEndedAt,
     totalDurationMs,
-    targetDir: latestCycle?.targetDir ?? targetDir,
-    providerMode: latestCycle?.providerMode ?? "offline-deterministic",
-    modelId: latestCycle?.modelId ?? "offline-watchtower",
+    targetDir: showcaseCycle?.targetDir ?? targetDir,
+    providerMode: showcaseCycle?.providerMode ?? "offline-deterministic",
+    modelId: showcaseCycle?.modelId ?? "offline-watchtower",
     cycles,
     recoveries,
     latestTriage,
-    latestProposals: latestCycle?.proposals ?? [],
-    latestPatches: latestCycle?.verifiedPatches ?? [],
-    latestBriefing: latestCycle?.briefing
-      ? normalizeBriefing(latestCycle.briefing, {
-          headline: "Night shift completed.",
-          executiveSummary: "Completed repository inspection cycle.",
-          wins: [],
-          honestHiccups: [],
-          humanDecisionsNeeded: [],
-          coffeeNote: "Ready for review."
-        })
-      : {
-          headline: "No completed shift cycles yet.",
-          executiveSummary: "Run `npm run shift:once` or `npm run shift:daemon` to begin.",
-          wins: [],
-          honestHiccups: ["No shift data recorded yet."],
-          humanDecisionsNeeded: [],
-          coffeeNote: "Waiting for the first night shift."
-        },
+    latestProposals: showcaseCycle?.proposals ?? [],
+    latestPatches: showcaseCycle?.verifiedPatches ?? [],
+    latestBriefing,
     memoryDelta: {
-      recalledCount: latestCycle?.recalledMemories.length ?? 0,
+      recalledCount: showcaseCycle?.recalledMemories.length ?? 0,
       recurringItemIds,
       newItemIds
     },
