@@ -4,6 +4,9 @@ Autonomous overnight repository maintenance agent team built for the **WeMakeDev
 
 While you sleep, NightShift Watchtower inspects your repository across failing tests, dependency risks, `TODO`/`FIXME`/`HACK` debt, oversized files, git health, and optional GitHub/SonarQube APIs — then leaves a **crash-resumable Morning Report** (Markdown + standalone HTML dashboard) and safe remediation briefs waiting over coffee.
 
+**Demo Video (48s):** https://youtu.be/8uGA2cx1QIs  
+**SonarQube Cloud:** https://sonarcloud.io/project/overview?id=dividendforensics_nightshift-watchtower
+
 ## Architecture
 
 ```mermaid
